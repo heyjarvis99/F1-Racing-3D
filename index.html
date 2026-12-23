@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>F1 Highway Racing</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #0a0f24; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; display: block; }
+        #hud { position: absolute; top: 30px; left: 30px; color: #fff; font-size: 28px; font-weight: 700; text-shadow: 0 0 10px rgba(0,0,0,0.8); pointer-events: none; }
+        #speedo { font-size: 24px; color: #00ffcc; margin-top: 5px; }
+        #controls-hint { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,0.7); padding: 12px 25px; border-radius: 30px; font-size: 16px; border: 1px solid #555; pointer-events: none; }
+        #game-over { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; color: #ff1a1a; font-size: 60px; font-weight: 900; display: none; text-shadow: 0 0 20px rgba(255,0,0,0.8); }
+        #restart-btn { margin-top: 25px; padding: 15px 35px; font-size: 22px; font-weight: bold; color: #fff; background: #cc0000; border: none; border-radius: 50px; cursor: pointer; }
+        #restart-btn:hover { background: #ff1a1a; }
+    </style>
+</head>
+<body>
+    <div id="hud">
+        SCORE: <span id="score">0</span>
+        <div id="speedo">SPEED: 250 KM/H</div>
+    </div>
+    <div id="controls-hint">⬅️ Left / ➡️ Right to Steer | 🛑 SPACE to Brake/Stop</div>
+    <div id="game-over">
+        WRECKED<br>
+        <button id="restart-btn" onclick="restartGame()">RETRY</button>
+    </div>
+    <div id="canvas-container"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        const container = document.getElementById('canvas-container');
+        const scoreEl = document.getElementById('score');
+        const speedoEl = document.getElementById('speedo');
+        const gameOverEl = document.getElementById('game-over');
+
+        let scene, camera, renderer;
+        let playerCar, roadGroup, sceneryGroup, obstacles = [];
+        let score = 0;
+        let gameActive = true;
+        let animationId;
+
+        const lanePositions = [-3.8, 0, 3.8];
+        let currentLaneIndex = 1; // 0: Left (-3.8), 1: Center (0), 2: Right (+3.8)
+        let isBraking = false;
+
+        const baseSpeed = 1.0;
+        let currentSpeed = baseSpeed;
+        let spawnTimer = 0;
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0f24);
+            scene.fog = new THREE.FogExp2(0x0a0f24, 0.015);
+
+            camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 4.0, -9);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            container.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xddeeff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
+            dirLight.position.set(30, 60, 40);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            dirLight.shadow.camera.near = 10;
+            dirLight.shadow.camera.far = 200;
+            const d = 50;
+            dirLight.shadow.camera.left = -d;
+            dirLight.shadow.camera.right = d;
+            dirLight.shadow.camera.top = d;
+            dirLight.shadow.camera.bottom = -d;
+            scene.add(dirLight);
+
+            roadGroup = new THREE.Group();
+            sceneryGroup = new THREE.Group();
+            scene.add(roadGroup);
+            scene.add(sceneryGroup);
+
+            setupEnvironment();
+            setupF1Car();
+
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('keydown', handleKeyDown);
+            window.addEventListener('keyup', handleKeyUp);
+
+            animate();
+        }
+
+        function setupEnvironment() {
+            const grassGeo = new THREE.PlaneGeometry(600, 3000);
+            const grassMat = new THREE.MeshStandardMaterial({ color: 0x1a3311, roughness: 0.9 });
+            const grass = new THREE.Mesh(grassGeo, grassMat);
+            grass.rotation.x = -Math.PI / 2;
+            grass.position.set(0, -0.05, 1500);
+            roadGroup.add(grass);
+
+            const roadMat = new THREE.MeshStandardMaterial({ color: 0x24272e, roughness: 0.6, metalness: 0.1 });
+            const roadGeo = new THREE.PlaneGeometry(14, 3000);
+            const road = new THREE.Mesh(roadGeo, roadMat);
+            road.rotation.x = -Math.PI / 2;
+            road.position.set(0, 0, 1500);
+            road.receiveShadow = true;
+            roadGroup.add(road);
+
+            const curbGeo = new THREE.BoxGeometry(0.5, 0.15, 6);
+            for (let z = -20; z < 2900; z += 6) {
+                const isRed = Math.floor(z / 6) % 2 === 0;
+                const curbMat = new THREE.MeshStandardMaterial({ color: isRed ? 0xcc0000 : 0xffffff });
+
+                const leftCurb = new THREE.Mesh(curbGeo, curbMat);
+                leftCurb.position.set(-7.25, 0.08, z);
+                leftCurb.receiveShadow = true;
+                roadGroup.add(leftCurb);
+
+                const rightCurb = new THREE.Mesh(curbGeo, curbMat);
+                rightCurb.position.set(7.25, 0.08, z);
+                rightCurb.receiveShadow = true;
+                roadGroup.add(rightCurb);
+            }
+
+            const dashGeo = new THREE.PlaneGeometry(0.3, 8);
+            const dashMat = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
+            for (let z = -20; z < 2900; z += 16) {
+                const dash1 = new THREE.Mesh(dashGeo, dashMat);
+                dash1.rotation.x = -Math.PI / 2;
+                dash1.position.set(-1.9, 0.04, z);
+                roadGroup.add(dash1);
+
+                const dash2 = new THREE.Mesh(dashGeo, dashMat);
+                dash2.rotation.x = -Math.PI / 2;
+                dash2.position.set(1.9, 0.04, z);
+                roadGroup.add(dash2);
+            }
+
+            for (let z = 0; z < 3000; z += 20) {
+                spawnTrees(z);
+            }
+        }
+
+        function spawnTrees(zPos) {
+            const createTreeGroup = (xOffset) => {
+                const group = new THREE.Group();
+                const trunk = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.4, 0.6, 2.5, 8),
+                    new THREE.MeshStandardMaterial({ color: 0x3d2314 })
+                );
+                trunk.position.y = 1.25;
+                trunk.castShadow = true;
+                group.add(trunk);
+
+                const leavesMat = new THREE.MeshStandardMaterial({ color: 0x113317, roughness: 0.8 });
+                const cones = [[2.8, 4, 3], [2.2, 3.5, 5], [1.6, 3, 6.5]];
+                cones.forEach(c => {
+                    const cone = new THREE.Mesh(new THREE.ConeGeometry(c[0], c[1], 8), leavesMat);
+                    cone.position.y = c[2];
+                    cone.castShadow = true;
+                    group.add(cone);
+                });
+
+                const scale = 0.8 + Math.random() * 0.6;
+                group.scale.set(scale, scale, scale);
+                group.position.set(xOffset + (Math.random() * 4 - 2), 0, zPos + (Math.random() * 8 - 4));
+                sceneryGroup.add(group);
+            };
+
+            createTreeGroup(-14 - Math.random() * 8);
+            createTreeGroup(14 + Math.random() * 8);
+        }
+
+        function setupF1Car() {
+            const car = new THREE.Group();
+
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe60000, roughness: 0.2, metalness: 0.5 });
+            const carbonMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.6 });
+            const haloMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1, metalness: 0.8 });
+            const tireMat = new THREE.MeshStandardMaterial({ color: 0x0f0f0f, roughness: 0.9 });
+            const rimMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3 });
+
+            const mainBody = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.45, 3.4), bodyMat);
+            mainBody.position.set(0, 0.5, -0.1);
+            mainBody.castShadow = true;
+            car.add(mainBody);
+
+            const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.4, 4), bodyMat);
+            nose.rotation.x = Math.PI / 2;
+            nose.position.set(0, 0.4, 2.2);
+            nose.castShadow = true;
+            car.add(nose);
+
+            const cockpitGlass = new THREE.Mesh(
+                new THREE.SphereGeometry(0.5, 16, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+                new THREE.MeshStandardMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.4, roughness: 0.1 })
+            );
+            cockpitGlass.scale.set(1.3, 0.6, 1.6);
+            cockpitGlass.position.set(0, 0.75, 0.2);
+            car.add(cockpitGlass);
+
+            const halo = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.12, 8, 16, Math.PI), haloMat);
+            halo.rotation.x = Math.PI / 2;
+            halo.position.set(0, 1.1, 0.2);
+            car.add(halo);
+
+            const frontWing = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.8), carbonMat);
+            frontWing.position.set(0, 0.25, 3.1);
+            frontWing.castShadow = true;
+            car.add(frontWing);
+
+            const rearWing = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 0.35), carbonMat);
+            rearWing.position.set(0, 1.25, -1.85);
+            rearWing.castShadow = true;
+            car.add(rearWing);
+
+            const createWheel = (x, z) => {
+                const wGroup = new THREE.Group();
+                const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.4, 20), tireMat);
+                tire.rotation.z = Math.PI / 2;
+                tire.castShadow = true;
+                wGroup.add(tire);
+
+                const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.42, 16), rimMat);
+                rim.rotation.z = Math.PI / 2;
+                wGroup.add(rim);
+
+                wGroup.position.set(x, 0.45, z);
+                car.add(wGroup);
+            };
+            createWheel(-1.15, 1.6);
+            createWheel(1.15, 1.6);
+            createWheel(-1.25, -1.5);
+            createWheel(1.25, -1.5);
+
+            playerCar = car;
+            playerCar.position.set(0, 0, 0);
+            scene.add(playerCar);
+        }
+
+        function createTrafficCar(zPos) {
+            const group = new THREE.Group();
+            const colors = [0x0066cc, 0xffaa00, 0x22cc44, 0x9933ff];
+            const col = colors[Math.floor(Math.random() * colors.length)];
+            const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 });
+            const glassMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+
+            const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, 3.8), mat);
+            body.position.y = 0.8;
+            body.castShadow = true;
+            group.add(body);
+
+            const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.6, 2.0), glassMat);
+            cabin.position.set(0, 1.4, -0.2);
+            cabin.castShadow = true;
+            group.add(cabin);
+
+            const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 12);
+            wheelGeo.rotateZ(Math.PI / 2);
+            const tMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+            [[-0.9, 0.5, 1.2], [0.9, 0.5, 1.2], [-0.9, 0.5, -1.2], [0.9, 0.5, -1.2]].forEach(p => {
+                const w = new THREE.Mesh(wheelGeo, tMat);
+                w.position.set(p[0], p[1], p[2]);
+                group.add(w);
+            });
+
+            const lane = lanePositions[Math.floor(Math.random() * lanePositions.length)];
+            group.position.set(lane, 0, zPos);
+            scene.add(group);
+            obstacles.push(group);
+        }
+
+        function handleKeyDown(e) {
+            if (!gameActive) return;
+
+            if (e.code === 'Space' || e.key === ' ') {
+                e.preventDefault();
+                isBraking = true;
+                return;
+            }
+
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                currentLaneIndex = Math.min(lanePositions.length - 1, currentLaneIndex + 1);
+            } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                currentLaneIndex = Math.max(0, currentLaneIndex - 1);
+            }
+        }
+
+        function handleKeyUp(e) {
+            if (e.code === 'Space' || e.key === ' ') {
+                e.preventDefault();
+                isBraking = false;
+            }
+        }
+
+        function checkCollision() {
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                const dx = Math.abs(playerCar.position.x - obs.position.x);
+                const dz = Math.abs(playerCar.position.z - obs.position.z);
+                if (dx < 1.6 && dz < 3.2) {
+                    triggerGameOver();
+                    return;
+                }
+                if (obs.position.z < playerCar.position.z - 12) {
+                    scene.remove(obs);
+                    obstacles.splice(i, 1);
+                    score += 10;
+                    scoreEl.innerText = score;
+                }
+            }
+        }
+
+        function triggerGameOver() {
+            gameActive = false;
+            gameOverEl.style.display = 'block';
+            cancelAnimationFrame(animationId);
+        }
+
+        function restartGame() {
+            obstacles.forEach(obs => scene.remove(obs));
+            obstacles = [];
+            score = 0;
+            scoreEl.innerText = score;
+            currentLaneIndex = 1;
+            isBraking = false;
+            spawnTimer = 0;
+            gameActive = true;
+            gameOverEl.style.display = 'none';
+            playerCar.position.set(0, 0, 0);
+            playerCar.rotation.set(0, 0, 0);
+            camera.position.set(0, 4.0, -9);
+            currentSpeed = baseSpeed;
+            animate();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            if (!gameActive) return;
+            animationId = requestAnimationFrame(animate);
+
+            if (isBraking) {
+                currentSpeed = Math.max(0, currentSpeed - 0.04);
+                speedoEl.innerText = currentSpeed <= 0.01
+                    ? "STOPPED! SPEED: 0 KM/H"
+                    : "BRAKING! SPEED: " + Math.round(currentSpeed * 250) + " KM/H";
+            } else {
+                currentSpeed = Math.min(baseSpeed, currentSpeed + 0.02);
+                speedoEl.innerText = "SPEED: " + Math.round(currentSpeed * 250) + " KM/H";
+            }
+
+            playerCar.position.z += currentSpeed;
+
+            const targetX = lanePositions[currentLaneIndex];
+            const prevX = playerCar.position.x;
+            playerCar.position.x += (targetX - playerCar.position.x) * 0.18;
+
+            const dx = playerCar.position.x - prevX;
+            playerCar.rotation.y = dx * 0.25;
+            playerCar.rotation.z = -dx * 0.18;
+
+            camera.position.z = playerCar.position.z - 9;
+            camera.position.x = playerCar.position.x * 0.5;
+            camera.lookAt(playerCar.position.x * 0.3, 1.2, playerCar.position.z + 10);
+
+            if (currentSpeed > 0.1) {
+                spawnTimer++;
+                if (spawnTimer > 40) {
+                    createTrafficCar(playerCar.position.z + 120);
+                    spawnTimer = 0;
+                }
+            }
+
+            obstacles.forEach(obs => {
+                obs.position.z += 0.2;
+            });
+
+            checkCollision();
+
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
