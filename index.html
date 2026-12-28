@@ -59,7 +59,7 @@
         let scene, camera, renderer, sun, sky, cloudTexture;
         let playerCar, roadGroup, sceneryGroup, obstacles = [], streaks = [], particles = [], wheels = [];
         let score = 0, gameActive = true, animationId, lastTime = 0, elapsed = 0;
-        const lanePositions = [-3.8, 0, 3.8];
+        const lanePositions = [3.8, 0, -3.8];
         let currentLaneIndex = 1, isBraking = false;
         const baseSpeed = 1.05;
         let currentSpeed = baseSpeed, spawnTimer = 0, lateralVelocity = 0;
