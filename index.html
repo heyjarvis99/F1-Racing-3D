@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#d97b38">
-    <title>F1 Racing — Apex Rush (Giza GP)</title>
+    <title>F1 Racing — Apex Rush (Giza GP) Pro</title>
     <style>
         :root {
             color-scheme: dark;
@@ -12,7 +12,7 @@
             --gold: #ffbe4d;
             --red: #ff2a2a;
             --cyan: #38e4ff;
-            --glass: rgba(10, 14, 22, 0.58);
+            --glass: rgba(10, 14, 22, 0.6);
             --border: rgba(255, 255, 255, 0.16);
         }
         * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
@@ -31,14 +31,25 @@
             width: 100vw;
             height: 100vh;
             z-index: 0;
+            filter: contrast(1.07) saturate(1.12);
         }
+        /* Cinematic Color Grading (Golden Highlights / Cool Teal Shadows) */
         #color-grade {
             position: fixed;
             inset: 0;
             pointer-events: none;
             z-index: 1;
-            background: radial-gradient(circle at 50% 42%, rgba(255, 190, 95, 0.08) 0%, rgba(255, 110, 40, 0.06) 45%, rgba(18, 8, 6, 0.42) 100%);
+            background:
+                radial-gradient(circle at 46% 36%, rgba(255, 200, 110, 0.14) 0%, rgba(255, 110, 40, 0.08) 42%, rgba(8, 22, 34, 0.48) 100%),
+                linear-gradient(180deg, rgba(255, 185, 95, 0.08) 0%, rgba(0, 0, 0, 0) 48%, rgba(12, 26, 38, 0.22) 100%);
             mix-blend-mode: screen;
+        }
+        #color-grade-shadows {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 1;
+            background: radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(8, 18, 28, 0.42) 100%);
         }
         #motion-blur-overlay {
             position: fixed;
@@ -123,7 +134,7 @@
             right: 18px;
             bottom: 18px;
             z-index: 4;
-            width: 245px;
+            width: 255px;
             pointer-events: none;
         }
         #speed-wrap { display: flex; align-items: baseline; justify-content: space-between; }
@@ -141,6 +152,7 @@
         .bar-track { height: 7px; border-radius: 99px; background: rgba(255,255,255,0.14); overflow: hidden; margin-top: 3px; }
         #rpm-fill { height: 100%; width: 30%; background: linear-gradient(90deg, #38e4ff, #ffe066, #ff2a2a); transition: width 0.06s linear; }
         #ers-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #00e5ff, #ffbe4d); transition: width 0.06s linear; }
+        #slip-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #38e4ff, #ffbe4d, #ff2a2a); transition: width 0.06s linear; }
         /* Bottom Left Touch / Visual Feedback Controls */
         #touch-controls {
             position: fixed;
@@ -256,6 +268,7 @@
 <body tabindex="0">
     <div id="canvas-container" tabindex="0"></div>
     <div id="color-grade"></div>
+    <div id="color-grade-shadows"></div>
     <div id="motion-blur-overlay"></div>
     <div id="edge-vignette"></div>
 
@@ -302,6 +315,8 @@
         <div class="bar-track"><div id="rpm-fill"></div></div>
         <div class="bar-label"><span>ERS BOOST</span><span id="ers-val">100%</span></div>
         <div class="bar-track"><div id="ers-fill"></div></div>
+        <div class="bar-label"><span>TIRE SLIP</span><span id="slip-val">0%</span></div>
+        <div class="bar-track"><div id="slip-fill"></div></div>
     </div>
 
     <div id="hint">← / → or A / D: STEER &nbsp;·&nbsp; SPACE: BRAKE &nbsp;·&nbsp; SHIFT / E: ERS BOOST &nbsp;·&nbsp; C: CAMERA</div>
@@ -329,6 +344,8 @@
         const rpmFill = document.getElementById('rpm-fill');
         const ersValEl = document.getElementById('ers-val');
         const ersFill = document.getElementById('ers-fill');
+        const slipValEl = document.getElementById('slip-val');
+        const slipFill = document.getElementById('slip-fill');
         const scoreEl = document.getElementById('score-el');
         const lapEl = document.getElementById('lap-el');
         const posEl = document.getElementById('pos-el');
@@ -362,10 +379,13 @@
 
         // State
         let scene, camera, renderer, sun, roadMat, cloudMat, cloudMesh;
-        let playerCar, frontWheelPivots = [], allWheels = [], flameLeft, flameRight, exhaustLight;
-        let aiCars = [], streaks = [], dustParticles = [], sparkParticles = [];
+        let playerCar, playerReflection, playerChassisGroup;
+        let frontWheelPivots = [], allWheels = [], flameLeft, flameRight, exhaustLight;
+        let aiCars = [], streaks = [], dustParticles = [], sparkParticles = [], skidMarks = [];
         let gameActive = true, raceStarted = false, countdownTimer = 0, raceTime = 0;
-        let speed = 0, lateralVel = 0, ers = 100, score = 0;
+        let speed = 0, prevSpeed = 0, lateralVel = 0, slipAngle = 0, counterSteerAngle = 0;
+        let pitchTransfer = 0, rollTransfer = 0;
+        let ers = 100, score = 0;
         let camMode = 0; // 0 = CHASE, 1 = T-CAM, 2 = LOW
         const camModes = ['CHASE', 'T-CAM', 'LOW'];
         let lastTime = 0, elapsed = 0, animId = null;
@@ -412,7 +432,7 @@
             try { if (renderer && renderer.domElement) renderer.domElement.focus(); } catch (_) {}
         }
 
-        // Procedural Normal Map Generator
+        // Procedural PBR Map Generators
         function makeNormalMap(size = 256, strength = 1.6, scale = 18) {
             const c = document.createElement('canvas');
             c.width = c.height = size;
@@ -437,21 +457,43 @@
             return t;
         }
 
+        function makeRoughnessMap(size = 256, base = 165, variation = 65) {
+            const c = document.createElement('canvas');
+            c.width = c.height = size;
+            const ctx = c.getContext('2d');
+            const img = ctx.createImageData(size, size);
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    // Glossy rubber racing lines lower roughness
+                    const groove = (Math.abs(x - size * 0.28) < 22 || Math.abs(x - size * 0.72) < 22) ? -55 : 0;
+                    const v = clamp(base + groove + (Math.random() - 0.5) * variation, 25, 255);
+                    const idx = (y * size + x) * 4;
+                    img.data[idx] = img.data[idx + 1] = img.data[idx + 2] = v;
+                    img.data[idx + 3] = 255;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+            const t = new THREE.CanvasTexture(c);
+            t.wrapS = t.wrapT = THREE.RepeatWrapping;
+            t.repeat.set(1, 220);
+            return t;
+        }
+
         function makeAsphaltTexture() {
             const c = document.createElement('canvas');
             c.width = 512; c.height = 512;
             const ctx = c.getContext('2d');
-            ctx.fillStyle = '#2d2d30';
+            ctx.fillStyle = '#26272b';
             ctx.fillRect(0, 0, 512, 512);
             for (let i = 0; i < 16000; i++) {
-                const v = 32 + Math.random() * 54;
+                const v = 30 + Math.random() * 52;
                 ctx.fillStyle = `rgba(${v + 4},${v},${v - 2},${Math.random() * 0.28})`;
                 ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
             }
             // Rubber racing lines
-            ctx.fillStyle = 'rgba(18,16,16,0.34)';
-            ctx.fillRect(120, 0, 62, 512);
-            ctx.fillRect(330, 0, 62, 512);
+            ctx.fillStyle = 'rgba(14,14,16,0.42)';
+            ctx.fillRect(118, 0, 66, 512);
+            ctx.fillRect(328, 0, 66, 512);
             // Edge white lines
             ctx.fillStyle = '#f2e8d5';
             ctx.fillRect(16, 0, 8, 512);
@@ -515,115 +557,155 @@
             return t;
         }
 
-        // Build detailed sculpted F1 car
-        function buildF1Car(primaryHex, accentHex, isPlayer) {
+        // Emissive Bloom Sprite helper
+        function makeGlowSprite(colorHex, size = 1.6, opacity = 0.7) {
+            const c = document.createElement('canvas');
+            c.width = c.height = 128;
+            const ctx = c.getContext('2d');
+            const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+            const col = new THREE.Color(colorHex);
+            const r = Math.round(col.r * 255), gr = Math.round(col.g * 255), b = Math.round(col.b * 255);
+            g.addColorStop(0, `rgba(255,255,255,${opacity})`);
+            g.addColorStop(0.28, `rgba(${r},${gr},${b},${opacity * 0.85})`);
+            g.addColorStop(1, `rgba(${r},${gr},${b},0)`);
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 128, 128);
+            const tex = new THREE.CanvasTexture(c);
+            const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+                map: tex,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true
+            }));
+            sp.scale.set(size, size, 1);
+            return sp;
+        }
+
+        // Build detailed sculpted F1 car with PBR + Clearcoat
+        function buildF1Car(primaryHex, accentHex, isPlayer, isReflection = false) {
             const car = new THREE.Group();
+            const chassisGroup = new THREE.Group();
+            car.add(chassisGroup);
+
             const carbonNormal = makeNormalMap(128, 1.2, 6);
             const bodyMat = new THREE.MeshPhysicalMaterial({
                 color: primaryHex,
-                roughness: 0.2,
-                metalness: 0.48,
+                roughness: 0.16,
+                metalness: 0.56,
                 clearcoat: 1.0,
-                clearcoatRoughness: 0.12
+                clearcoatRoughness: 0.08,
+                reflectivity: 1.0,
+                transparent: isReflection,
+                opacity: isReflection ? 0.24 : 1.0
             });
             const accentMat = new THREE.MeshPhysicalMaterial({
                 color: accentHex,
-                roughness: 0.28,
-                metalness: 0.35,
-                clearcoat: 0.8
+                roughness: 0.22,
+                metalness: 0.42,
+                clearcoat: 0.9,
+                clearcoatRoughness: 0.1,
+                transparent: isReflection,
+                opacity: isReflection ? 0.22 : 1.0
             });
             const carbonMat = new THREE.MeshStandardMaterial({
                 map: makeCarbonTexture(),
                 normalMap: carbonNormal,
-                normalScale: new THREE.Vector2(0.5, 0.5),
-                roughness: 0.48,
-                metalness: 0.42
+                normalScale: new THREE.Vector2(0.55, 0.55),
+                roughness: 0.44,
+                metalness: 0.48,
+                transparent: isReflection,
+                opacity: isReflection ? 0.18 : 1.0
             });
-            const tireMat = new THREE.MeshStandardMaterial({ color: 0x121315, roughness: 0.92, metalness: 0.05 });
-            const rimMat = new THREE.MeshStandardMaterial({ color: isPlayer ? 0xd9b15f : 0xbfc7d1, roughness: 0.25, metalness: 0.88 });
+            const tireMat = new THREE.MeshStandardMaterial({ color: 0x121315, roughness: 0.9, metalness: 0.06, transparent: isReflection, opacity: isReflection ? 0.18 : 1.0 });
+            const rimMat = new THREE.MeshStandardMaterial({ color: isPlayer ? 0xd9b15f : 0xbfc7d1, roughness: 0.22, metalness: 0.9, transparent: isReflection, opacity: isReflection ? 0.2 : 1.0 });
 
             // Underbody floor & diffuser
             const floor = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.1, 4.4), carbonMat);
             floor.position.set(0, 0.18, 0.05);
-            car.add(floor);
+            chassisGroup.add(floor);
 
             // Sculpted monocoque chassis
             const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.42, 3.2), bodyMat);
             chassis.position.set(0, 0.46, -0.05);
-            car.add(chassis);
+            chassisGroup.add(chassis);
 
-            // Tapered nose cone + tip
+            // Tapered nose cone
             const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.46, 2.35, 10), bodyMat);
             nose.rotation.x = Math.PI / 2;
             nose.scale.set(1.1, 0.55, 1);
             nose.position.set(0, 0.36, 2.25);
-            car.add(nose);
+            chassisGroup.add(nose);
 
             // Sculpted sidepods
             for (const s of [-1, 1]) {
                 const pod = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.34, 2.1), bodyMat);
                 pod.position.set(s * 0.72, 0.38, -0.15);
-                car.add(pod);
+                chassisGroup.add(pod);
                 const intake = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.12), carbonMat);
                 intake.position.set(s * 0.72, 0.42, 0.92);
-                car.add(intake);
+                chassisGroup.add(intake);
                 const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 2.15), accentMat);
                 stripe.position.set(s * 0.99, 0.42, -0.12);
-                car.add(stripe);
+                chassisGroup.add(stripe);
             }
 
             // Engine cover & shark fin
             const cover = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.48, 1.5), bodyMat);
             cover.position.set(0, 0.72, -0.85);
-            car.add(cover);
+            chassisGroup.add(cover);
             const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.52, 1.35), accentMat);
             fin.position.set(0, 0.98, -1.1);
-            car.add(fin);
+            chassisGroup.add(fin);
 
             // Cockpit & Halo
-            const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshPhysicalMaterial({ color: 0x101824, roughness: 0.12, metalness: 0.6, clearcoat: 1 }));
+            const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshPhysicalMaterial({ color: 0x101824, roughness: 0.08, metalness: 0.65, clearcoat: 1, transparent: isReflection, opacity: isReflection ? 0.2 : 1 }));
             cockpit.scale.set(1.05, 0.68, 1.65);
             cockpit.position.set(0, 0.65, 0.2);
-            car.add(cockpit);
+            chassisGroup.add(cockpit);
             const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), accentMat);
             helmet.position.set(0, 0.78, 0.08);
-            car.add(helmet);
+            chassisGroup.add(helmet);
             const halo = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.06, 8, 20, Math.PI), carbonMat);
             halo.rotation.x = Math.PI / 2;
             halo.position.set(0, 0.94, 0.18);
-            car.add(halo);
+            chassisGroup.add(halo);
 
             // Multi-element front wing
             const fwMain = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.08, 0.55), carbonMat);
             fwMain.position.set(0, 0.2, 3.15);
-            car.add(fwMain);
+            chassisGroup.add(fwMain);
             const fwFlap = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.06, 0.26), accentMat);
             fwFlap.position.set(0, 0.29, 3.0);
             fwFlap.rotation.x = -0.22;
-            car.add(fwFlap);
+            chassisGroup.add(fwFlap);
             for (const s of [-1, 1]) {
                 const ep = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.62), bodyMat);
                 ep.position.set(s * 1.24, 0.32, 3.12);
-                car.add(ep);
+                chassisGroup.add(ep);
             }
 
             // Rear wing + endplates
             const rwMain = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.09, 0.42), carbonMat);
             rwMain.position.set(0, 1.08, -1.98);
-            car.add(rwMain);
+            chassisGroup.add(rwMain);
             const rwDrs = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.08, 0.24), accentMat);
             rwDrs.position.set(0, 1.26, -2.06);
-            car.add(rwDrs);
+            chassisGroup.add(rwDrs);
             for (const s of [-1, 1]) {
                 const rwp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.78, 0.52), bodyMat);
                 rwp.position.set(s * 0.98, 0.95, -1.98);
-                car.add(rwp);
+                chassisGroup.add(rwp);
             }
 
-            // Rear rain light
+            // Emissive rain light + bloom glow
             const rainLight = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0xff2200 }));
             rainLight.position.set(0, 0.36, -2.22);
-            car.add(rainLight);
+            chassisGroup.add(rainLight);
+            if (!isReflection) {
+                const rainGlow = makeGlowSprite(0xff2200, 1.15, 0.65);
+                rainGlow.position.set(0, 0.36, -2.28);
+                chassisGroup.add(rainGlow);
+            }
 
             // Wheels & steering pivots
             const wheelSpecs = [
@@ -644,43 +726,46 @@
                 wheel.add(rim);
                 pivot.add(wheel);
                 car.add(pivot);
-                if (isPlayer) {
+                if (isPlayer && !isReflection) {
                     if (sp.front) frontWheelPivots.push(pivot);
                     allWheels.push(wheel);
                 }
             });
 
-            if (isPlayer) {
+            if (isPlayer && !isReflection) {
+                playerChassisGroup = chassisGroup;
                 const flameGeo = new THREE.ConeGeometry(0.16, 2.2, 10);
                 flameGeo.rotateX(-Math.PI / 2);
-                const fMat = new THREE.MeshBasicMaterial({ color: 0xffaa22, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+                const fMat = new THREE.MeshBasicMaterial({ color: 0xffaa22, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false });
                 flameLeft = new THREE.Mesh(flameGeo, fMat);
                 flameLeft.position.set(-0.28, 0.36, -3.15);
                 flameLeft.visible = false;
-                car.add(flameLeft);
+                chassisGroup.add(flameLeft);
                 flameRight = new THREE.Mesh(flameGeo, fMat.clone());
                 flameRight.material.color.setHex(0x38e4ff);
                 flameRight.position.set(0.28, 0.36, -3.15);
                 flameRight.visible = false;
-                car.add(flameRight);
-                exhaustLight = new THREE.PointLight(0xff8822, 0, 14);
+                chassisGroup.add(flameRight);
+                exhaustLight = new THREE.PointLight(0xff8822, 0, 16);
                 exhaustLight.position.set(0, 0.5, -2.6);
-                car.add(exhaustLight);
+                chassisGroup.add(exhaustLight);
             }
 
-            car.traverse(obj => {
-                if (obj.isMesh && obj !== flameLeft && obj !== flameRight) {
-                    obj.castShadow = true;
-                    obj.receiveShadow = true;
-                }
-            });
+            if (!isReflection) {
+                car.traverse(obj => {
+                    if (obj.isMesh && obj !== flameLeft && obj !== flameRight) {
+                        obj.castShadow = true;
+                        obj.receiveShadow = true;
+                    }
+                });
+            }
             return car;
         }
 
         function init() {
             scene = new THREE.Scene();
             scene.background = new THREE.Color(0xd98a4a);
-            scene.fog = new THREE.FogExp2(0xd68548, 0.0022);
+            scene.fog = new THREE.FogExp2(0xd68548, 0.0021);
 
             camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 1200);
             camera.position.set(0, 3.2, -9.2);
@@ -692,7 +777,7 @@
             renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             renderer.outputEncoding = THREE.sRGBEncoding;
             renderer.toneMapping = THREE.ACESFilmicToneMapping;
-            renderer.toneMappingExposure = 1.18;
+            renderer.toneMappingExposure = 1.2;
             renderer.domElement.setAttribute('tabindex', '0');
             renderer.domElement.style.outline = 'none';
             container.appendChild(renderer.domElement);
@@ -704,7 +789,7 @@
             scene.add(bounce);
 
             // Key Sun Light + Dynamic 2048 Shadow Map
-            sun = new THREE.DirectionalLight(0xfff0cc, 2.8);
+            sun = new THREE.DirectionalLight(0xfff0cc, 2.85);
             sun.position.set(-70, 58, 90);
             sun.castShadow = true;
             sun.shadow.mapSize.set(2048, 2048);
@@ -713,24 +798,29 @@
             scene.add(sun);
             scene.add(sun.target);
 
-            buildSkyAndGodRays();
+            buildSkyAndVolumetricLight();
             buildDesertTrack();
 
-            // Player F1 Car
-            playerCar = buildF1Car(0xe01b24, 0xffd24d, true);
+            // Player F1 Car + Planar Reflection Clone
+            playerCar = buildF1Car(0xe01b24, 0xffd24d, true, false);
             playerCar.position.set(0, 0, 0);
             scene.add(playerCar);
 
+            playerReflection = buildF1Car(0xe01b24, 0xffd24d, false, true);
+            playerReflection.scale.set(1, -0.82, 1);
+            playerReflection.position.set(0, -0.02, 0);
+            scene.add(playerReflection);
+
             // 5 Distinct AI Opponent F1 Cars
             const liveries = [
-                [0x00a19b, 0xffffff], // Silver/Teal
-                [0x1e41ff, 0xff2222], // Navy/Red
-                [0xff8000, 0x111111], // Papaya/Black
-                [0x116638, 0xc3e629], // Racing Green
-                [0x2266cc, 0xff80b5]  // Blue/Pink
+                [0x00a19b, 0xffffff],
+                [0x1e41ff, 0xff2222],
+                [0xff8000, 0x111111],
+                [0x116638, 0xc3e629],
+                [0x2266cc, 0xff80b5]
             ];
             liveries.forEach((col, i) => {
-                const car = buildF1Car(col[0], col[1], false);
+                const car = buildF1Car(col[0], col[1], false, false);
                 const laneX = [-3.8, 3.8, -1.8, 1.8, 0][i];
                 const startZ = 18 + i * 16;
                 car.position.set(laneX, 0, startZ);
@@ -750,7 +840,7 @@
             animId = requestAnimationFrame(animate);
         }
 
-        function buildSkyAndGodRays() {
+        function buildSkyAndVolumetricLight() {
             const skyDome = new THREE.Mesh(
                 new THREE.SphereGeometry(850, 32, 20),
                 new THREE.MeshBasicMaterial({ color: 0xe69554, side: THREE.BackSide, depthWrite: false })
@@ -768,31 +858,35 @@
             cloudMesh = new THREE.Mesh(new THREE.SphereGeometry(820, 36, 20), cloudMat);
             scene.add(cloudMesh);
 
-            // Sunset Sun + Bloom Halo
+            // Sunset Sun + Multi-Layer Emissive Bloom Halo
             const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(26, 20, 16), new THREE.MeshBasicMaterial({ color: 0xfff5d6 }));
             sunDisc.position.set(-140, 125, 680);
             scene.add(sunDisc);
 
+            const bloomSprite = makeGlowSprite(0xffaa33, 280, 0.75);
+            bloomSprite.position.copy(sunDisc.position);
+            scene.add(bloomSprite);
+
             const bloomHalo = new THREE.Mesh(
-                new THREE.SphereGeometry(68, 20, 16),
-                new THREE.MeshBasicMaterial({ color: 0xffaa44, transparent: true, opacity: 0.24, blending: THREE.AdditiveBlending, depthWrite: false })
+                new THREE.SphereGeometry(76, 20, 16),
+                new THREE.MeshBasicMaterial({ color: 0xffaa44, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false })
             );
             bloomHalo.position.copy(sunDisc.position);
             scene.add(bloomHalo);
 
-            // Volumetric God Rays
+            // Volumetric Light Shafts (God Rays)
             const rayMat = new THREE.MeshBasicMaterial({
                 color: 0xffd280,
                 transparent: true,
-                opacity: 0.08,
+                opacity: 0.085,
                 blending: THREE.AdditiveBlending,
                 depthWrite: false,
                 side: THREE.DoubleSide
             });
-            for (let i = 0; i < 6; i++) {
-                const ray = new THREE.Mesh(new THREE.ConeGeometry(34 + i * 8, 420, 12, 1, true), rayMat);
-                ray.position.set(-90 + i * 28, 70, 560);
-                ray.rotation.z = -0.35 + i * 0.08;
+            for (let i = 0; i < 8; i++) {
+                const ray = new THREE.Mesh(new THREE.ConeGeometry(38 + i * 9, 480, 12, 1, true), rayMat);
+                ray.position.set(-105 + i * 26, 75, 560);
+                ray.rotation.z = -0.38 + i * 0.07;
                 ray.rotation.x = 0.22;
                 scene.add(ray);
             }
@@ -817,7 +911,7 @@
             const duneMat = new THREE.MeshStandardMaterial({
                 color: 0xc98b4d,
                 normalMap: sandNormal,
-                normalScale: new THREE.Vector2(0.8, 0.8),
+                normalScale: new THREE.Vector2(0.85, 0.85),
                 roughness: 0.94,
                 metalness: 0.02
             });
@@ -826,16 +920,19 @@
             dunes.receiveShadow = true;
             scene.add(dunes);
 
-            // PBR Asphalt Road with SSR-style clearcoat sheen
+            // PBR Asphalt Road with Clearcoat + Roughness Map (for Planar Reflection sheen)
             const asphaltNormal = makeNormalMap(256, 1.1, 10);
             roadMat = new THREE.MeshPhysicalMaterial({
                 map: makeAsphaltTexture(),
                 normalMap: asphaltNormal,
                 normalScale: new THREE.Vector2(0.45, 0.45),
-                roughness: 0.62,
-                metalness: 0.12,
-                clearcoat: 0.35,
-                clearcoatRoughness: 0.45
+                roughnessMap: makeRoughnessMap(256, 155, 70),
+                roughness: 0.56,
+                metalness: 0.16,
+                clearcoat: 0.58,
+                clearcoatRoughness: 0.28,
+                transparent: true,
+                opacity: 0.9
             });
             const road = new THREE.Mesh(new THREE.PlaneGeometry(14.5, trackLen), roadMat);
             road.rotation.x = -Math.PI / 2;
@@ -843,12 +940,13 @@
             road.receiveShadow = true;
             scene.add(road);
 
+            const dummy = new THREE.Object3D();
+
             // Instanced Red & White Curbs
             const curbCount = Math.floor(trackLen / 4);
             const curbGeo = new THREE.BoxGeometry(0.65, 0.14, 3.6);
             const curbMat = new THREE.MeshStandardMaterial({ roughness: 0.72 });
             const curbs = new THREE.InstancedMesh(curbGeo, curbMat, curbCount * 2);
-            const dummy = new THREE.Object3D();
             const red = new THREE.Color(0xc92626), white = new THREE.Color(0xf4ede0);
             let idx = 0;
             for (let i = 0; i < curbCount; i++) {
@@ -856,6 +954,8 @@
                 const col = i % 2 === 0 ? red : white;
                 for (const s of [-1, 1]) {
                     dummy.position.set(s * 7.55, 0.06, z);
+                    dummy.rotation.set(0, 0, 0);
+                    dummy.scale.set(1, 1, 1);
                     dummy.updateMatrix();
                     curbs.setMatrixAt(idx, dummy.matrix);
                     curbs.setColorAt(idx, col);
@@ -866,7 +966,7 @@
             if (curbs.instanceColor) curbs.instanceColor.needsUpdate = true;
             scene.add(curbs);
 
-            // Instanced Trackside Light Poles & Barrier Columns
+            // Procedural Instancing: Trackside Light Poles + Emissive Bloom Lamps
             const poleCount = Math.floor(trackLen / 65);
             const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 8.5, 6);
             const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.5, metalness: 0.6 });
@@ -879,17 +979,49 @@
                 const z = -20 + i * 65;
                 for (const s of [-1, 1]) {
                     dummy.position.set(s * 9.8, 4.25, z);
+                    dummy.rotation.set(0, 0, 0);
+                    dummy.scale.set(1, 1, 1);
                     dummy.updateMatrix();
                     poles.setMatrixAt(idx, dummy.matrix);
                     dummy.position.set(s * 8.9, 8.5, z);
                     dummy.updateMatrix();
                     lamps.setMatrixAt(idx, dummy.matrix);
+                    // Add emissive bloom sprite on every other pole for crisp performance
+                    if (i % 2 === 0) {
+                        const lg = makeGlowSprite(0xffd288, 6.5, 0.42);
+                        lg.position.set(s * 8.9, 8.35, z);
+                        scene.add(lg);
+                    }
                     idx++;
                 }
             }
             scene.add(poles, lamps);
 
-            // Giza Pyramids & Sphinx Silhouette
+            // Procedural Instancing: Desert Palm Trees & Distance Boards
+            const palmCount = 90;
+            const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 7.5, 6);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4b2f, roughness: 0.9 });
+            const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, palmCount);
+            const crownGeo = new THREE.ConeGeometry(2.8, 1.8, 7);
+            const crownMat = new THREE.MeshStandardMaterial({ color: 0x3b6e35, roughness: 0.85 });
+            const crowns = new THREE.InstancedMesh(crownGeo, crownMat, palmCount);
+            for (let i = 0; i < palmCount; i++) {
+                const side = i % 2 === 0 ? -1 : 1;
+                const px = side * (16 + Math.random() * 48);
+                const pz = 20 + Math.random() * (RACE_DISTANCE + 200);
+                const sc = 0.75 + Math.random() * 0.75;
+                dummy.position.set(px, 3.6 * sc, pz);
+                dummy.rotation.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI, (Math.random() - 0.5) * 0.18);
+                dummy.scale.set(sc, sc, sc);
+                dummy.updateMatrix();
+                trunks.setMatrixAt(i, dummy.matrix);
+                dummy.position.set(px, 7.4 * sc, pz);
+                dummy.updateMatrix();
+                crowns.setMatrixAt(i, dummy.matrix);
+            }
+            scene.add(trunks, crowns);
+
+            // Giza Pyramids
             const pyrMat = new THREE.MeshStandardMaterial({ color: 0xc28a4f, roughness: 0.92 });
             [
                 { x: -95, z: 320, r: 95, h: 115 },
@@ -933,16 +1065,31 @@
             }
         }
 
-        function spawnDust(x, z) {
-            if (dustParticles.length > 70) return;
+        function spawnDust(x, z, size = 0.18, opacity = 0.45) {
+            if (dustParticles.length > 85) return;
             const m = new THREE.Mesh(
-                new THREE.SphereGeometry(0.18 + Math.random() * 0.16, 6, 5),
-                new THREE.MeshBasicMaterial({ color: 0xd9a166, transparent: true, opacity: 0.45 })
+                new THREE.SphereGeometry(size + Math.random() * 0.16, 6, 5),
+                new THREE.MeshBasicMaterial({ color: 0xd9a166, transparent: true, opacity })
             );
             m.position.set(x + (Math.random() - 0.5) * 1.9, 0.18, z - 1.8);
             m.userData = { vx: (Math.random() - 0.5) * 0.08, vy: 0.04 + Math.random() * 0.06, life: 0.45 };
             scene.add(m);
             dustParticles.push(m);
+        }
+
+        function spawnSkidMark(x, z) {
+            if (skidMarks.length > 90) {
+                const old = skidMarks.shift();
+                scene.remove(old);
+            }
+            const m = new THREE.Mesh(
+                new THREE.PlaneGeometry(0.28, 1.8),
+                new THREE.MeshBasicMaterial({ color: 0x0b0b0c, transparent: true, opacity: 0.42, depthWrite: false })
+            );
+            m.rotation.x = -Math.PI / 2;
+            m.position.set(x, 0.025, z - 1.45);
+            scene.add(m);
+            skidMarks.push(m);
         }
 
         function spawnSparks(x, z) {
@@ -1063,7 +1210,6 @@
             mmCtx.lineTo(104, 41);
             mmCtx.stroke();
 
-            // AI dots
             aiCars.forEach(c => {
                 const p = clamp(c.position.z / RACE_DISTANCE, 0, 1);
                 mmCtx.fillStyle = '#38e4ff';
@@ -1072,7 +1218,6 @@
                 mmCtx.fill();
             });
 
-            // Player dot
             const pp = clamp(playerCar.position.z / RACE_DISTANCE, 0, 1);
             mmCtx.fillStyle = '#ffbe4d';
             mmCtx.beginPath();
@@ -1096,8 +1241,10 @@
             aiCars.forEach((c, i) => {
                 c.position.set([-3.8, 3.8, -1.8, 1.8, 0][i], 0, 18 + i * 16);
             });
-            speed = 0;
-            lateralVel = 0;
+            skidMarks.forEach(m => scene.remove(m));
+            skidMarks.length = 0;
+            speed = prevSpeed = lateralVel = slipAngle = counterSteerAngle = 0;
+            pitchTransfer = rollTransfer = 0;
             ers = 100;
             score = 0;
             raceTime = 0;
@@ -1135,6 +1282,7 @@
             }
 
             // Boost & Speed Physics
+            prevSpeed = speed;
             const boosting = raceStarted && keys.boost && ers > 1 && !keys.brake;
             if (boosting) ers = Math.max(0, ers - dt * 32);
             else ers = Math.min(100, ers + dt * 9);
@@ -1143,30 +1291,64 @@
             const targetSpd = !raceStarted ? 0 : (keys.brake ? 0.15 : maxSpd);
             const rate = keys.brake ? 0.08 : (boosting ? 0.055 : 0.025);
             speed = lerp(speed, targetSpd, 1 - Math.pow(1 - rate, frame));
+            const accel = (speed - prevSpeed) / Math.max(dt, 0.001);
 
-            // Fixed Responsive Steering (+X = screen left, -X = screen right)
+            // Steering, Tire Slip & Counter-Steer Physics (+X = left, -X = right)
             const steerDir = (keys.left ? 1 : 0) - (keys.right ? 1 : 0);
             const steerSpeed = boosting ? 22 : 18;
-            lateralVel = lerp(lateralVel, steerDir * steerSpeed, 1 - Math.pow(0.18, dt * 60));
+            const targetLat = steerDir * steerSpeed;
+            // Lower lateral grip slightly at high speed -> realistic tire slip
+            const gripFactor = lerp(0.16, 0.085, clamp(speed / 2.0, 0, 1));
+            lateralVel = lerp(lateralVel, targetLat, 1 - Math.pow(gripFactor, dt * 60));
+
+            const rawSlip = clamp((lateralVel - targetLat * 0.65) / 14, -1, 1);
+            slipAngle = lerp(slipAngle, rawSlip * clamp(speed, 0, 1), 0.14);
+            // Automatic Counter-Steer wheel feedback against rear slip
+            counterSteerAngle = lerp(counterSteerAngle, -slipAngle * 0.55, 0.22);
+
             playerCar.position.x = clamp(playerCar.position.x + lateralVel * dt, -ROAD_HALF_LIMIT, ROAD_HALF_LIMIT);
             playerCar.position.z += speed * frame * 1.45;
 
-            // Visual car tilt, steering wheels & spin
+            // Dynamic Weight Transfer (Pitch on accel/brake, Roll on lateral load)
+            const targetPitch = clamp(-accel * 0.032, -0.065, 0.055);
+            const targetRoll = clamp(-lateralVel / 18 * 0.095, -0.11, 0.11);
+            pitchTransfer = lerp(pitchTransfer, targetPitch, 0.16);
+            rollTransfer = lerp(rollTransfer, targetRoll, 0.16);
+
             const lean = clamp(lateralVel / 18, -1, 1);
-            playerCar.rotation.y = lean * 0.12;
-            playerCar.rotation.z = -lean * 0.07;
-            frontWheelPivots.forEach(p => p.rotation.y = lean * 0.34);
+            playerCar.rotation.y = lean * 0.12 + slipAngle * 0.14;
+            if (playerChassisGroup) {
+                playerChassisGroup.rotation.x = pitchTransfer;
+                playerChassisGroup.rotation.z = rollTransfer;
+            }
+            frontWheelPivots.forEach(p => {
+                p.rotation.y = lean * 0.34 + counterSteerAngle * 0.45;
+            });
             allWheels.forEach(w => w.rotation.x += speed * frame * 1.35);
+
+            // Sync Planar Reflection directly under the car
+            if (playerReflection) {
+                playerReflection.position.set(playerCar.position.x, -0.02, playerCar.position.z);
+                playerReflection.rotation.y = playerCar.rotation.y;
+            }
+
+            // Tire Slip Smoke & Skid Marks
+            const slipPct = clamp(Math.abs(slipAngle) * 185, 0, 100);
+            if (slipPct > 32 && speed > 0.5) {
+                spawnSkidMark(playerCar.position.x - 1.05, playerCar.position.z);
+                spawnSkidMark(playerCar.position.x + 1.05, playerCar.position.z);
+                spawnDust(playerCar.position.x, playerCar.position.z, 0.24, 0.55);
+            }
 
             // Exhaust Flames
             const showFlame = boosting || (raceStarted && speed > 1.2);
             flameLeft.visible = showFlame;
             flameRight.visible = showFlame;
             if (showFlame) {
-                const sc = boosting ? (1.2 + Math.random() * 0.7) : (0.35 + Math.random() * 0.25);
+                const sc = boosting ? (1.25 + Math.random() * 0.7) : (0.35 + Math.random() * 0.25);
                 flameLeft.scale.set(1, 1, sc);
                 flameRight.scale.set(1, 1, sc);
-                exhaustLight.intensity = boosting ? 3.2 : 0.8;
+                exhaustLight.intensity = boosting ? 3.5 : 0.9;
             } else {
                 exhaustLight.intensity = 0;
             }
@@ -1186,7 +1368,6 @@
                     c.position.x = c.userData.laneX + Math.sin(elapsed * 0.9 + c.userData.phase) * 0.75;
                 }
                 if (c.position.z > playerCar.position.z) rank++;
-                // Soft side collision push
                 if (Math.abs(c.position.z - playerCar.position.z) < 3.4 && Math.abs(c.position.x - playerCar.position.x) < 1.65) {
                     speed *= 0.82;
                     spawnSparks((c.position.x + playerCar.position.x) * 0.5, playerCar.position.z);
@@ -1255,6 +1436,8 @@
             rpmFill.style.width = clamp((rpm / 15500) * 100, 10, 100) + '%';
             ersValEl.textContent = Math.round(ers) + '%';
             ersFill.style.width = Math.round(ers) + '%';
+            slipValEl.textContent = Math.round(slipPct) + '%';
+            slipFill.style.width = Math.round(slipPct) + '%';
             scoreEl.textContent = String(score).padStart(4, '0');
             lapEl.textContent = `${lap}/${TOTAL_LAPS}`;
             posEl.textContent = `${rank}/6`;
